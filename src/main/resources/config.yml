@@ -1,0 +1,13 @@
+resource-packs:
+  enabled: false
+  required: true
+  send-delay-ticks: 40
+  packs:
+    - url: ""
+      sha1: ""
+
+ready-command: "idealcup packready %player%"
+
+messages:
+  start-delay-ticks: 60
+  start: "리소스팩 다운로드를 시작합니다. 완료되면 영화관으로 이동합니다."

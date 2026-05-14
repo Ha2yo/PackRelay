@@ -1,0 +1,13 @@
+name: PackRelay
+version: '1.0'
+main: org.ha2yo.packRelay.PackRelay
+api-version: '1.21'
+commands:
+  packrelay:
+    description: PackRelay 설정을 다시 불러옵니다.
+    usage: /packrelay <reload|resend>
+    permission: packrelay.admin
+permissions:
+  packrelay.admin:
+    description: PackRelay 관리 명령어를 사용할 수 있습니다.
+    default: op

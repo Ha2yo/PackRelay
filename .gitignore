@@ -1,0 +1,30 @@
+# Gradle
+.gradle/
+build/
+out/
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs
+*.log
+logs/
+
+# Runtime/server artifacts
+run/
+server/
+plugins/
+resourcepack-parts/
+*.jar
+
+# Keep Gradle wrapper jar
+!gradle/wrapper/gradle-wrapper.jar
