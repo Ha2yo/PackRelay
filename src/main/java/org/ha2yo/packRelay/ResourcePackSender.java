@@ -4,30 +4,21 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerResourcePackStatusEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.io.File;
-import java.io.IOException;
-import java.io.InputStream;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class ResourcePackSender {
-    private static final String SPLIT_PACK_FOLDER = "resourcepack-parts";
     private static final String CONFIG_ROOT = "resource-packs";
 
     private final JavaPlugin plugin;
     private final Map<UUID, Set<UUID>> pendingPacks = new ConcurrentHashMap<>();
+    private final Map<UUID, UUID> activeSends = new ConcurrentHashMap<>();
+    private final Map<UUID, Set<UUID>> sentPacks = new ConcurrentHashMap<>();
 
     public ResourcePackSender(JavaPlugin plugin) {
         this.plugin = plugin;
@@ -54,21 +45,21 @@ public final class ResourcePackSender {
         for (PackEntry pack : packs) {
             pending.add(pack.id());
         }
+        UUID sendId = UUID.randomUUID();
+        activeSends.put(player.getUniqueId(), sendId);
         pendingPacks.put(player.getUniqueId(), pending);
+        Set<UUID> sent = ConcurrentHashMap.newKeySet();
+        sent.addAll(pending);
+        sentPacks.put(player.getUniqueId(), sent);
 
         long delay = Math.max(0L, plugin.getConfig().getLong(CONFIG_ROOT + ".send-delay-ticks", 40L));
         plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
-            if (!player.isOnline()) {
+            if (!player.isOnline() || !sendId.equals(activeSends.get(player.getUniqueId()))) {
                 return;
             }
-            // 여러 팩을 같은 틱에 한꺼번에 보내지 않도록 짧은 간격을 둔다.
-            for (int index = 0; index < packs.size(); index++) {
-                PackEntry pack = packs.get(index);
-                plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
-                    if (player.isOnline()) {
-                        player.addResourcePack(pack.id(), pack.url(), pack.sha1(), pack.prompt(), pack.required());
-                    }
-                }, index * 10L);
+            // 클라이언트가 전체 리소스팩 개수를 인식할 수 있도록 같은 틱에 모두 등록한다.
+            for (PackEntry pack : packs) {
+                player.addResourcePack(pack.id(), pack.url(), null, pack.prompt(), pack.required());
             }
         }, delay);
     }
@@ -92,6 +83,27 @@ public final class ResourcePackSender {
 
     public void clear(Player player) {
         pendingPacks.remove(player.getUniqueId());
+        activeSends.remove(player.getUniqueId());
+        sentPacks.remove(player.getUniqueId());
+    }
+
+    public void manual(Player player) {
+        UUID playerId = player.getUniqueId();
+        activeSends.remove(playerId);
+        pendingPacks.remove(playerId);
+
+        Set<UUID> packIds = sentPacks.remove(playerId);
+        if (packIds == null || packIds.isEmpty()) {
+            packIds = ConcurrentHashMap.newKeySet();
+            for (PackEntry pack : loadPacks()) {
+                packIds.add(pack.id());
+            }
+        }
+        for (UUID packId : packIds) {
+            player.removeResourcePack(packId);
+        }
+
+        sendManualDownloadMessage(player);
     }
 
     private void markLoaded(Player player, UUID packId) {
@@ -105,6 +117,7 @@ public final class ResourcePackSender {
         }
 
         pendingPacks.remove(player.getUniqueId());
+        activeSends.remove(player.getUniqueId());
         plugin.getServer().getScheduler().runTask(plugin, () -> {
             if (player.isOnline()) {
                 runReadyCommand(player);
@@ -128,13 +141,12 @@ public final class ResourcePackSender {
             if (!(urlValue instanceof String url) || url.isBlank()) {
                 continue;
             }
-            String sha1 = map.get("sha1") instanceof String value ? value : "";
-            packs.add(new PackEntry(packId(url), url, sha1Bytes(url, sha1), prompt, required));
+            packs.add(new PackEntry(packId(url), url, prompt, required));
         }
 
         for (String url : plugin.getConfig().getStringList(CONFIG_ROOT + ".urls")) {
             if (!url.isBlank()) {
-                packs.add(new PackEntry(packId(url), url, sha1Bytes(url, ""), prompt, required));
+                packs.add(new PackEntry(packId(url), url, prompt, required));
             }
         }
 
@@ -145,68 +157,6 @@ public final class ResourcePackSender {
         return UUID.nameUUIDFromBytes(("packrelay:" + url).getBytes(StandardCharsets.UTF_8));
     }
 
-    private byte[] sha1Bytes(String url, String configuredSha1) {
-        String normalized = configuredSha1 == null ? "" : configuredSha1.replace(" ", "").toLowerCase(Locale.ROOT);
-        if (normalized.length() == 40) {
-            try {
-                return HexFormat.of().parseHex(normalized);
-            } catch (IllegalArgumentException exception) {
-                plugin.getLogger().warning("Invalid PackRelay resource pack sha1 for " + url + ": " + configuredSha1);
-            }
-        } else if (!normalized.isBlank()) {
-            plugin.getLogger().warning("PackRelay resource pack sha1 must be 40 hex characters: " + url);
-        }
-
-        // sha1이 비어 있으면 서버의 resourcepack-parts 폴더에 있는 같은 파일명으로 자동 계산을 시도한다.
-        return localPackFile(url)
-                .flatMap(this::sha1OfFile)
-                .orElse(null);
-    }
-
-    private Optional<File> localPackFile(String url) {
-        String fileName = fileNameFromUrl(url);
-        if (fileName.isBlank()) {
-            return Optional.empty();
-        }
-        File file = new File(resourcePackPartsFolder(), fileName);
-        return file.isFile() ? Optional.of(file) : Optional.empty();
-    }
-
-    private String fileNameFromUrl(String url) {
-        try {
-            String path = URI.create(url).getPath();
-            int slash = path.lastIndexOf('/');
-            return slash >= 0 ? path.substring(slash + 1) : path;
-        } catch (IllegalArgumentException exception) {
-            return "";
-        }
-    }
-
-    private Optional<byte[]> sha1OfFile(File file) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-1");
-            try (InputStream inputStream = Files.newInputStream(file.toPath())) {
-                byte[] buffer = new byte[8192];
-                int read;
-                while ((read = inputStream.read(buffer)) >= 0) {
-                    digest.update(buffer, 0, read);
-                }
-            }
-            return Optional.of(digest.digest());
-        } catch (IOException | NoSuchAlgorithmException exception) {
-            plugin.getLogger().warning("Cannot calculate PackRelay resource pack sha1 for " + file.getName() + ": " + exception.getMessage());
-            return Optional.empty();
-        }
-    }
-
-    private File resourcePackPartsFolder() {
-        File pluginsFolder = plugin.getDataFolder().getParentFile();
-        if (pluginsFolder == null || pluginsFolder.getParentFile() == null) {
-            return new File(plugin.getDataFolder(), SPLIT_PACK_FOLDER);
-        }
-        return new File(pluginsFolder.getParentFile(), SPLIT_PACK_FOLDER);
-    }
-
     private void runReadyCommand(Player player) {
         String command = plugin.getConfig().getString("ready-command", "");
         if (command == null || command.isBlank()) {
@@ -214,6 +164,44 @@ public final class ResourcePackSender {
         }
         String parsedCommand = command.replace("%player%", player.getName());
         plugin.getServer().dispatchCommand(plugin.getServer().getConsoleSender(), parsedCommand);
+    }
+
+    private void sendManualDownloadMessage(Player player) {
+        List<String> urls = manualDownloadUrls();
+        List<String> messages = plugin.getConfig().getStringList("manual-download.message");
+        if (messages.isEmpty()) {
+            messages = List.of(
+                    "자동 리소스팩 다운로드를 중지했습니다.",
+                    "아래 링크에서 직접 다운로드한 뒤 리소스팩을 적용해 주세요.",
+                    "%urls%"
+            );
+        }
+
+        String joinedUrls = urls.isEmpty() ? "수동 다운로드 링크가 설정되어 있지 않습니다." : String.join("\n", urls);
+        for (String message : messages) {
+            if (message == null || message.isBlank()) {
+                continue;
+            }
+            player.sendMessage(message.replace("%player%", player.getName()).replace("%urls%", joinedUrls));
+        }
+    }
+
+    private List<String> manualDownloadUrls() {
+        List<String> urls = plugin.getConfig().getStringList("manual-download.urls").stream()
+                .filter(url -> url != null && !url.isBlank())
+                .toList();
+        if (!urls.isEmpty()) {
+            return urls;
+        }
+
+        List<String> packUrls = new ArrayList<>();
+        for (Map<?, ?> map : plugin.getConfig().getMapList(CONFIG_ROOT + ".packs")) {
+            Object urlValue = map.get("url");
+            if (urlValue instanceof String url && !url.isBlank()) {
+                packUrls.add(url);
+            }
+        }
+        return packUrls;
     }
 
     private void sendStartMessage(Player player) {
@@ -229,6 +217,6 @@ public final class ResourcePackSender {
         }, delay);
     }
 
-    private record PackEntry(UUID id, String url, byte[] sha1, String prompt, boolean required) {
+    private record PackEntry(UUID id, String url, String prompt, boolean required) {
     }
 }

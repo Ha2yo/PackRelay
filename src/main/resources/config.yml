@@ -4,9 +4,16 @@ resource-packs:
   send-delay-ticks: 40
   packs:
     - url: ""
-      sha1: ""
 
-ready-command: "idealcup packready %player%"
+ready-command: ""
+
+manual-download:
+  urls:
+    - ""
+  message:
+    - "자동 리소스팩 다운로드를 중지했습니다."
+    - "아래 링크에서 직접 다운로드한 뒤 리소스팩을 적용해 주세요."
+    - "%urls%"
 
 messages:
   start-delay-ticks: 60
