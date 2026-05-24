@@ -54,6 +54,6 @@ processResources {
     }
 }
 tasks.jar{
-    archiveFileName = 'packRelay.jar'
+    archiveFileName = 'packRelay-1.0.0.jar'
     destinationDirectory = file('E:\\Minecraft Server\\IdealCup\\plugins')
 }
